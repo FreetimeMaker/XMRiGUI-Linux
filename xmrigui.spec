@@ -1,5 +1,5 @@
 Name:           xmrigui
-Version:        2.1.0
+Version:        2.2.0
 Release:        1%{?dist}
 Summary:        XMRiGUI Application
 License:        GPLv3
@@ -10,7 +10,8 @@ Source2:        xmrigui.desktop
 Source3:        mining_tools.py
 Source4:        miner_installer.py
 
-Requires:       python3 python3-pyqt6
+Requires:       python3 >= 3.10
+Requires:       python3-pyqt6
 
 %description
 GUI wrapper for XMRig.

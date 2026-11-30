@@ -110,7 +110,7 @@ To remove a packaged installation, run `sudo apt remove xmrigui` or `sudo dnf re
 
 ## Running from Source
 
-Run these commands from the repository root using Python 3.9 or newer:
+Run these commands from the repository root using Python 3.10 or newer:
 
 ```bash
 python3 -m venv .venv

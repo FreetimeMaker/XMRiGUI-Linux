@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0
+
+- Check for the latest stable XMRig release when mining starts. Download and verify missing versions automatically, reuse cached releases, and fall back to a local executable if the check fails. The manual download button has been removed.
+- Add an optional donation mining time percentage for Monero profiles. The donation phase uses the project wallet without changing the saved profile wallet. Existing XMRig developer donation settings are not migrated to the new field.
+- Document manual APT source setup and use the lowercase `xmrigui` package name.
+
 ## 2.1.0
 
 ### Added

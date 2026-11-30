@@ -197,7 +197,7 @@ class Window(QMainWindow):
         return config
 
     def draw(self):
-        self.setWindowTitle("XMRiGUI v2.1.0")
+        self.setWindowTitle("XMRiGUI v2.2.0")
         self.setWindowIcon(QIcon(self.icon_path))
         self.resize(800, 720)
         tabs = QTabWidget()
