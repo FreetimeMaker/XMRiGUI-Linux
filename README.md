@@ -47,13 +47,24 @@ after that do:
 ```bash
 sudo install -d -m 0755 /etc/apt/keyrings
 sudo install -m 0644 freetime-repository.gpg /etc/apt/keyrings/freetime-repository.gpg
-printf '%s\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/freetime-repository.gpg] https://repo.free-time.me/apt/ stable main' | sudo tee /etc/apt/sources.list.d/freetime-repository.list
-sudo apt update
+```
+
+then do:
+
+```bash
+sudo nano /etc/apt/sources.list.d/freetime-repository.list
+```
+
+paste this:
+
+```text
+deb [arch=amd64 signed-by=/etc/apt/keyrings/freetime-repository.gpg] https://repo.free-time.me/apt/ stable main
 ```
 
 then run:
 
 ```bash
+sudo apt update
 sudo apt install xmrigui
 ```
 
