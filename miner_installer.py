@@ -22,6 +22,7 @@ _LIMIT = 64 * 1024 * 1024
 _API_LIMIT = 2 * 1024 * 1024
 _TIMEOUT = 30
 _USER_AGENT = "XMRiGUI-Linux/miner-installer"
+_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 
 
 def user_miner_path() -> Path:
@@ -37,7 +38,17 @@ def user_miner_path() -> Path:
 
 def discover_miner(base: Path) -> Path | None:
     """Find the first executable regular miner in the documented search order."""
+    cache = user_miner_path().parent / "releases"
+    try:
+        versions = sorted(
+            (entry for entry in cache.iterdir() if _TAG.fullmatch(entry.name)),
+            key=lambda entry: tuple(map(int, entry.name[1:].split("."))),
+            reverse=True,
+        )
+    except OSError:
+        versions = []
     for path in (
+        *(entry / "xmrig" for entry in versions),
         Path("/opt/xmrigui/xmrig"),
         base / "xmrig",
         base / "miner/xmrig",
@@ -126,25 +137,57 @@ def install_latest(destination: Path) -> str:
     No downloaded code is executed. Network operations use bounded reads and
     socket timeouts; callers must run this blocking function off the UI thread.
     """
+    _check_platform()
+    destination = Path(destination)
+    if os.path.lexists(destination):
+        raise FileExistsError(destination)
+    tag, release = _latest_release()
+    _install_release(destination, tag, release)
+    return tag
+
+
+def prepare_latest_miner() -> Path:
+    """Check GitHub and reuse or install the latest stable release."""
+    _check_platform()
+    tag, release = _latest_release()
+    destination = user_miner_path().parent / "releases" / tag / "xmrig"
+    if not _is_executable(destination):
+        try:
+            _install_release(destination, tag, release)
+        except FileExistsError:
+            if not _is_executable(destination):
+                raise
+    return destination
+
+
+def _is_executable(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def _check_platform():
     if platform.system() != "Linux" or platform.machine().lower() not in (
         "x86_64",
         "amd64",
     ):
         raise ValueError("Only Linux x86_64/amd64 is supported")
-    destination = Path(destination)
-    if os.path.lexists(destination):
-        raise FileExistsError(destination)
+
+
+def _latest_release():
     release = json.loads(_download(_API, _API_LIMIT))
     if not isinstance(release, dict):
         raise ValueError("Invalid release metadata")
     tag = release.get("tag_name")
     if (
         not isinstance(tag, str)
-        or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)
+        or not _TAG.fullmatch(tag)
         or release.get("draft") is not False
         or release.get("prerelease") is not False
     ):
         raise ValueError("Expected a stable vX.Y.Z release")
+    return tag, release
+
+
+def _install_release(destination: Path, tag: str, release: dict):
     name = f"xmrig-{tag[1:]}-linux-static-x64.tar.gz"
     assets = release.get("assets")
     if not isinstance(assets, list):
@@ -184,4 +227,3 @@ def install_latest(destination: Path) -> str:
         os.link(temporary, destination)
     finally:
         os.unlink(temporary)
-    return tag

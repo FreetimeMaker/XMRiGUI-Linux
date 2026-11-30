@@ -22,7 +22,8 @@ Built with **Python 3** and **PyQt6**. D-Bus integration uses **QtDBus**, which 
 - **Intelligent Auto-Switching**: Automatically selects the best miner binary based on the selected coin.
 - **Real-time Stats**: Live tracking of Hashrate (H/s) and Shares (Accepted/Rejected).
 - **System Tray Integration**: Run the miner in the background with quick-access controls.
-- **Pre-start validation**: Field-level errors for pool addresses, empty users, thread/donation ranges and malformed argument quoting. Threads `0` means automatic selection; donation accepts `0–100` (the miner may impose its own minimum).
+- **Pre-start validation**: Field-level errors for pool addresses, empty users, thread/donation ranges and malformed argument quoting. Threads `0` means automatic selection; donation mining time accepts `0–100`.
+- **Donation mining time**: For Monero profiles without custom arguments or default-config mode, the percentage sets how much of each one-hour cycle mines to the project donation address on the selected pool. At `5%`, the miner runs for your profile for 57 minutes, then restarts for a 3-minute donation phase. Stopping or restarting a profile resets the cycle. This is a process-runtime split, not a share of payouts, and is separate from XMRig's built-in developer donation. Existing developer donation percentages are not carried over into this field.
 - **Session statistics**: A bounded, time-based hashrate chart, runtime, sample-average hashrate and rejected-share percentage. A manual start begins a fresh session; automatic retries keep its history. Values come from XMRig output, not a profitability estimate.
 - **Controlled restart**: Optional per-profile automatic restart after unexpected process exit, with delays of 2, 4, 8, 16 and 32 seconds. After five retries it stops. Manual stop cancels pending retries; connection errors while XMRig is alive are left to its own reconnect logic. Disabled by default.
 - **Diagnostics and log export**: Displays the binary path and version, Huge Pages, MSR and permission messages when reported by XMRig. Export masks configured credentials, pools, additional arguments and common credential patterns. Redaction is best-effort: review exported logs before sharing. Only the latest 500 log blocks are retained.
@@ -129,7 +130,9 @@ python3 xmrigui.py
 
 **Migration status:** These dependencies and instructions target the PyQt6 app. If your checkout's `xmrigui.py` still imports `gi` or `dbus`, its app-code migration must be completed before it can run with these dependencies.
 
-XMRiGUI looks for an executable XMRig binary in `/opt/xmrigui/xmrig`, next to the application, in its `miner/` subdirectory, and in `$XDG_DATA_HOME/xmrigui/miner/xmrig` (default: `~/.local/share/xmrigui/miner/xmrig`). If none is found, open **Diagnostics → Download official XMRig…** to install the latest stable Linux x86-64 static build from the official GitHub repository. The download requires confirmation and network access; it verifies the archive size and SHA-256 digest before installing without administrator privileges. Existing binaries are not updated or overwritten.
+Each mining start checks the official XMRig GitHub repository for the latest stable Linux x86-64 release. The app verifies the download size and SHA-256 digest and installs missing versions under `$XDG_DATA_HOME/xmrigui/miner/releases/` (default: `~/.local/share/xmrigui/miner/releases/`), without administrator privileges. A cached version is reused without downloading it again, and existing binaries and running miners are left untouched.
+
+If the check or download fails, XMRiGUI reports it in **Diagnostics** and uses the newest cached executable, or an existing executable in `/opt/xmrigui/xmrig`, next to the application, in its `miner/` subdirectory, or at `$XDG_DATA_HOME/xmrigui/miner/xmrig`. If no executable is available, mining does not start.
 
 Opening the app does not start mining, even if profiles were running when it last closed. Review the pool and wallet, then start a profile manually or pass `start` explicitly.
 

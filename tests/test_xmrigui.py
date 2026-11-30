@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import patch
 
@@ -38,6 +39,13 @@ class WindowTests(unittest.TestCase):
             ),
         ):
             self.window = xmrigui.Window()
+        self.enterContext(
+            patch.object(
+                xmrigui,
+                "prepare_latest_miner",
+                side_effect=lambda: Path(self.window.xmrig_path),
+            )
+        )
 
     def tearDown(self):
         self.window.shutdown()
@@ -120,6 +128,19 @@ class WindowTests(unittest.TestCase):
             )
         )
 
+    def test_donation_phase_overrides_wallet_without_saving_it(self):
+        profile = "profile-0"
+        config = self.window.config[profile]
+        config["user"] = "normal-wallet"
+        config["donation_percent"] = "5"
+        self.assertIn("--user=normal-wallet", self.window.mining_arguments(profile))
+        self.assertIn(
+            f"--user={xmrigui.DONATION_ADDRESS}",
+            self.window.mining_arguments(profile, donating=True),
+        )
+        self.assertEqual(config["user"], "normal-wallet")
+        self.assertIn("--donate-level=0", self.window.mining_arguments(profile))
+
     def test_log_stats_and_limit(self):
         self.window.update_log("profile-0", "speed 10s/60s/15m 123.4 100 99 H/s")
         self.window.update_log("profile-0", "accepted (12/1)")
@@ -142,6 +163,20 @@ class WindowTests(unittest.TestCase):
         self.assertNotIn("profile-0", self.window.processes)
         self.assertIs(self.window.processes["profile-1"], other)
         self.assertTrue(self.window.config["profile-1"]["mine"])
+
+    def test_stop_while_checking_does_not_launch_miner(self):
+        profile = "profile-0"
+        switch = self.window.widgets[profile]["mine_switch"]
+        job = Future()
+        self.window.install_job = job
+        switch.setChecked(True)
+        self.assertIn(profile, self.window.pending_starts)
+        switch.setChecked(False)
+        job.set_result(Path(sys.executable))
+        with patch.object(self.window, "launch_miner") as launch:
+            self.window.poll_miner_install()
+            launch.assert_not_called()
+        self.assertFalse(self.window.config[profile]["mine"])
 
     def test_failed_start_resets_switch(self):
         self.window.xmrig_path = str(Path(self.temp.name) / "missing-miner")

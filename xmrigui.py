@@ -7,7 +7,6 @@ import os
 import re
 import shlex
 import sys
-import time
 from concurrent.futures import Future
 from pathlib import Path
 from threading import Thread
@@ -46,11 +45,13 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from miner_installer import discover_miner, install_latest, user_miner_path
+from miner_installer import discover_miner, prepare_latest_miner
 from mining_tools import HashrateChart, SessionStats, redact_log, validate_settings
 
 SERVICE = "com.freetime.xmrigui"
 OBJECT_PATH = "/com/freetime/xmrigui"
+DONATION_CYCLE_MS = 60 * 60 * 1000
+DONATION_ADDRESS = "49szz88CqMWGgyDxp7VqvBS62pGLQcV4YPSBHcLwtxAXLz1Wngf8vW6is4w13Au7C2RovrTiJQaGDV5VBhFnyMBsM44Pn2P"
 
 
 @pyqtClassInfo("D-Bus Interface", SERVICE)
@@ -88,6 +89,7 @@ class Window(QMainWindow):
         for profile in self.profiles:
             self.config[profile]["mine"] = False
         self.install_job = None
+        self.pending_starts = {}
         self.install_timer = QTimer(self)
         self.install_timer.timeout.connect(self.poll_miner_install)
         self.draw()
@@ -164,9 +166,10 @@ class Window(QMainWindow):
                 "name": f"Profile {self.profiles.index(profile) + 1}",
                 "auto_restart": False,
                 "pool": pool,
-                "user": "49szz88CqMWGgyDxp7VqvBS62pGLQcV4YPSBHcLwtxAXLz1Wngf8vW6is4w13Au7C2RovrTiJQaGDV5VBhFnyMBsM44Pn2P",
+                "user": DONATION_ADDRESS,
                 "password": "DONATE",
                 "donate": "0",
+                "donation_percent": "0",
                 "threads": "8",
                 "cuda": False,
                 "opencl": False,
@@ -210,6 +213,11 @@ class Window(QMainWindow):
             widgets["restart_timer"].timeout.connect(
                 lambda p=profile: self.start_mining(p, save=False, retry=True)
             )
+            widgets["donation_timer"] = QTimer(self)
+            widgets["donation_timer"].setSingleShot(True)
+            widgets["donation_timer"].timeout.connect(
+                lambda p=profile: self.rotate_donation_phase(p)
+            )
             page = QWidget()
             layout = QVBoxLayout(page)
             layout.setContentsMargins(20, 20, 20, 20)
@@ -231,6 +239,7 @@ class Window(QMainWindow):
             )
             name.setOpenExternalLinks(True)
             header.addWidget(name)
+
             header.addStretch()
             mining = QVBoxLayout()
             widgets["mine_switch"] = QCheckBox("Mine")
@@ -258,18 +267,21 @@ class Window(QMainWindow):
                 ("pool_entry", "Pool:", "pool"),
                 ("user_entry", "User:", "user"),
                 ("pass_entry", "Password:", "password"),
-                ("donate_entry", "Donate:", "donate"),
+                ("donate_entry", "Donation mining time (%):", "donation_percent"),
                 ("threads_entry", "Threads:", "threads"),
             ):
                 widgets[key] = QLineEdit(str(config[setting]))
-                if setting in ("threads", "donate"):
+                if setting in ("threads", "donation_percent"):
                     widgets[key].setValidator(
                         QIntValidator(
-                            0, 100 if setting == "donate" else 2147483647, self
+                            0,
+                            100 if setting == "donation_percent" else 2147483647,
+                            self,
                         )
                     )
                 form.addRow(label, widgets[key])
-                error = widgets[setting + "_error"] = QLabel()
+                error_key = "donate" if setting == "donation_percent" else setting
+                error = widgets[error_key + "_error"] = QLabel()
                 error.setStyleSheet("color: #d64545")
                 error.setWordWrap(True)
                 form.addRow(error)
@@ -328,10 +340,7 @@ class Window(QMainWindow):
             export = QPushButton("Export redacted log…")
             export.clicked.connect(lambda checked=False, p=profile: self.export_log(p))
             diagnostic_layout.addWidget(export)
-            install_button = widgets["install_button"] = QPushButton("Download official XMRig…")
-            install_button.setVisible(not self.xmrig_path)
-            install_button.clicked.connect(self.request_miner_install)
-            diagnostic_layout.addWidget(install_button)
+
             install_status = widgets["install_status"] = QLabel()
             install_status.setTextFormat(Qt.TextFormat.PlainText)
             install_status.setWordWrap(True)
@@ -368,16 +377,14 @@ class Window(QMainWindow):
                 lambda index: self.save()
             )
 
-    def request_miner_install(self):
-        if self.install_job is not None or self.xmrig_path:
-            return
-        destination = user_miner_path()
-        if QMessageBox.question(
-            self,
-            "Download XMRig?",
-            f"Download and verify the official Linux x86-64 release from GitHub?\n\n"
-            f"Install location: {destination}\n\nMining will not start automatically.",
-        ) != QMessageBox.StandardButton.Yes:
+    def prepare_mining_start(self, profile, retry):
+        self.pending_starts[profile] = retry
+        self.sync_mine_switch(profile, True)
+        self.widgets[profile]["status_label"].setText("Status: Checking XMRig…")
+        self.widgets[profile]["install_status"].setText(
+            "Checking for the latest XMRig…"
+        )
+        if self.install_job is not None:
             return
 
         job = Future()
@@ -385,13 +392,10 @@ class Window(QMainWindow):
 
         def install():
             try:
-                job.set_result(install_latest(destination))
+                job.set_result(prepare_latest_miner())
             except Exception as error:
                 job.set_exception(error)
 
-        for widgets in self.widgets.values():
-            widgets["install_button"].setEnabled(False)
-            widgets["install_status"].setText("Downloading and verifying XMRig…")
         Thread(target=install, daemon=True).start()
         self.install_timer.start(100)
 
@@ -401,21 +405,22 @@ class Window(QMainWindow):
             return
         self.install_timer.stop()
         self.install_job = None
+        pending, self.pending_starts = self.pending_starts, {}
         try:
-            version = job.result()
-            miner = discover_miner(Path(__file__).resolve().parent)
-            if miner is None:
-                raise OSError("No executable XMRig found after installation.")
-            self.xmrig_path = str(miner)
-            message = f"XMRig {version} installed. Review your profile before starting."
+            miner = job.result()
+            message = f"Using XMRig {miner.parent.name}."
         except Exception as error:
-            message = f"Installation failed: {error}"
-        for widgets in self.widgets.values():
-            widgets["install_status"].setText(message)
-            widgets["install_button"].setEnabled(True)
-            widgets["install_button"].setVisible(not self.xmrig_path)
-            if self.xmrig_path:
-                widgets["diagnostics"].setText(f"Binary: {self.xmrig_path}")
+            miner = discover_miner(Path(__file__).resolve().parent)
+            message = f"XMRig update check failed: {error}"
+            if miner is not None:
+                message += " Using the available local binary."
+        self.xmrig_path = str(miner) if miner is not None else ""
+        for profile, retry in pending.items():
+            self.widgets[profile]["install_status"].setText(message)
+            if miner is None:
+                self.mining_failed(profile, "No executable XMRig. See Diagnostics.")
+            else:
+                self.launch_miner(profile, retry)
 
     def save(self, restart=True):
         for profile in self.profiles:
@@ -425,7 +430,7 @@ class Window(QMainWindow):
                 ("pool", "pool_entry"),
                 ("user", "user_entry"),
                 ("password", "pass_entry"),
-                ("donate", "donate_entry"),
+                ("donation_percent", "donate_entry"),
                 ("threads", "threads_entry"),
                 ("args", "args_entry"),
             ):
@@ -452,7 +457,7 @@ class Window(QMainWindow):
         checkbox.setChecked(enabled)
         checkbox.blockSignals(previous)
 
-    def mining_arguments(self, profile):
+    def mining_arguments(self, profile, donating=False):
         config = self.config[profile]
         args = ["--no-color"]
         if not config["default_args"]:
@@ -460,7 +465,7 @@ class Window(QMainWindow):
                 [
                     f"--algo={self.algos[config['coin']]}",
                     f"--url={config['pool']}",
-                    f"--user={config['user']}",
+                    f"--user={DONATION_ADDRESS if donating else config['user']}",
                     f"--pass={config['password']}",
                     f"--donate-level={config['donate']}",
                 ]
@@ -482,14 +487,30 @@ class Window(QMainWindow):
         return args
 
     def start_mining(self, profile, save=True, retry=False):
-        if profile in self.processes:
+        if (
+            self.shutting_down
+            or profile in self.processes
+            or profile in self.pending_starts
+        ):
             return
         if save:
             self.config[profile]["mine"] = True
             self.save(restart=False)
         widgets = self.widgets[profile]
         widgets["restart_timer"].stop()
-        errors = validate_settings(self.config[profile])
+        config = self.config[profile]
+        donation = config["donation_percent"]
+        errors = validate_settings({**config, "donate": donation})
+        if (
+            "donate" not in errors
+            and int(donation)
+            and (
+                config["default_args"] or config["coin"] != 0 or config["args"].strip()
+            )
+        ):
+            errors["donate"] = (
+                "Donation mining requires Monero and no custom or default arguments."
+            )
         for key in ("pool", "user", "threads", "donate", "args"):
             widgets[key + "_error"].setText(errors.get(key, ""))
             widgets[
@@ -506,9 +527,11 @@ class Window(QMainWindow):
                 profile, "Invalid settings: " + "; ".join(errors.values())
             )
             return
-        if not self.xmrig_path:
-            self.mining_failed(profile, "XMRig not found. See Diagnostics to install it.")
-            return
+        self.prepare_mining_start(profile, retry)
+
+    def launch_miner(self, profile, retry):
+        widgets = self.widgets[profile]
+        widgets["diagnostics"].setText(f"Binary: {self.xmrig_path}")
         if not retry:
             widgets["retries"] = 0
             widgets["stats"].start()
@@ -516,8 +539,19 @@ class Window(QMainWindow):
             widgets["last_speed"] = "0.0"
             widgets["last_shares"] = "0/0"
         self.sync_mine_switch(profile, True)
+        self.launch_mining_phase(
+            profile,
+            self.xmrig_path,
+            int(self.config[profile]["donation_percent"]) == 100,
+        )
+
+    def launch_mining_phase(self, profile, executable, donating):
         try:
-            args = self.mining_arguments(profile)
+            args = (
+                self.mining_arguments(profile, donating=True)
+                if donating
+                else self.mining_arguments(profile)
+            )
         except ValueError as error:
             self.mining_failed(profile, str(error))
             return
@@ -536,12 +570,44 @@ class Window(QMainWindow):
         process.finished.connect(
             lambda code, status: self.process_finished(profile, process, code)
         )
-        widgets["status_label"].setText("Status: Starting…")
-        process.start(self.xmrig_path, args)
+        widgets["donating"] = donating
+        percent = int(self.config[profile]["donation_percent"])
+        if 0 < percent < 100:
+            phase_percent = percent if donating else 100 - percent
+            process.started.connect(
+                lambda: widgets["donation_timer"].start(
+                    DONATION_CYCLE_MS * phase_percent // 100
+                )
+            )
+        widgets["status_label"].setText(
+            "Status: Starting donation mining…" if donating else "Status: Starting…"
+        )
+        process.start(executable, args)
+
+    def rotate_donation_phase(self, profile):
+        current = self.processes.get(profile)
+        if current is None or self.shutting_down:
+            return
+        executable = current.program()
+        donating = not self.widgets[profile]["donating"]
+        self.stop_miner_process(profile)
+        self.launch_mining_phase(profile, executable, donating)
 
     def stop_mining(self, profile, save=True):
+        if profile in self.pending_starts:
+            del self.pending_starts[profile]
+            self.widgets[profile]["install_status"].clear()
         self.widgets[profile]["restart_timer"].stop()
         self.widgets[profile]["stats"].stop()
+        self.stop_miner_process(profile)
+        self.widgets[profile]["status_label"].setText("Status: Stopped.")
+        if save:
+            self.config[profile]["mine"] = False
+            self.sync_mine_switch(profile, False)
+            self.save(restart=False)
+
+    def stop_miner_process(self, profile):
+        self.widgets[profile]["donation_timer"].stop()
         process = self.processes.pop(profile, None)
         if process is not None:
             # Stop only this profile's child, never unrelated XMRig processes.
@@ -551,11 +617,6 @@ class Window(QMainWindow):
                 process.waitForFinished(1500)
             self.read_output(profile, process, final=True)
             process.deleteLater()
-        self.widgets[profile]["status_label"].setText("Status: Stopped.")
-        if save:
-            self.config[profile]["mine"] = False
-            self.sync_mine_switch(profile, False)
-            self.save(restart=False)
 
     def mining_failed(self, profile, message):
         self.widgets[profile]["stats"].stop()
@@ -578,6 +639,7 @@ class Window(QMainWindow):
         self.read_output(profile, process, final=True)
         self.processes.pop(profile)
         widgets = self.widgets[profile]
+        widgets["donation_timer"].stop()
         if (
             not self.shutting_down
             and self.config[profile]["mine"]
@@ -742,7 +804,7 @@ class Window(QMainWindow):
         w = self.widgets[target]
         for key in ("pool", "user", "password", "donate", "threads", "args"):
             w[{"password": "pass_entry"}.get(key, key + "_entry")].setText(
-                str(config[key])
+                str(config["donation_percent" if key == "donate" else key])
             )
         controls = [
             (w[key + "_switch"], config[key])

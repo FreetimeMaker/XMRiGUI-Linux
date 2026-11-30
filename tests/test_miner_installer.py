@@ -75,6 +75,19 @@ class MinerInstallerTests(unittest.TestCase):
             self.assertTrue(call.args[0].get_header("User-agent"))
             self.assertGreater(call.kwargs["timeout"], 0)
 
+    def test_prepare_checks_again_without_redownloading_cached_release(self):
+        with patch.object(installer, "user_miner_path", return_value=self.destination):
+            self.fixture(make_archive())
+            expected = self.destination.parent / "releases" / TAG / "xmrig"
+            self.assertEqual(installer.prepare_latest_miner(), expected)
+            self.assertEqual(expected.read_bytes(), BINARY)
+            self.fixture(make_archive())
+            self.assertEqual(installer.prepare_latest_miner(), expected)
+            self.assertEqual(
+                [call.args[0].full_url for call in self.urlopen.call_args_list], [API]
+            )
+            self.assertEqual(installer.discover_miner(self.root), expected)
+
     def test_hash_failure_before_tar_processing(self):
         self.fixture(make_archive(), asset_fields={"digest": "sha256:" + "0" * 64})
         with patch.object(installer.tarfile, "open") as tar_open:
